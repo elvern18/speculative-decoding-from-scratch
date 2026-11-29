@@ -311,3 +311,38 @@ def model_draft_fn(draft, temperature=1.0, gen=None):
         return draft_tokens(draft, prefix, gamma, temperature, gen)
     return f
 
+# Step 6 - verify_tokens
+import torch
+
+def verify_tokens(target_probs, draft_ids, draft_probs, gen=None):
+    # TODO: accept with prob min(1, p/q); on first rejection resample from max(0, p - q) and stop;
+    # if all accepted, sample a bonus from the last row. Return (tokens, n_accepted).
+    
+    tokens = [] 
+    n_accepted = 0 
+
+    for i in range(len(draft_ids)): 
+        x = draft_ids[i]
+        target_prob = target_probs[i]
+        draft_prob = draft_probs[i]
+
+        u = torch.rand((), generator=gen) 
+
+        if u < min(1, target_prob[x] / draft_prob[x]): 
+            tokens.append(x) 
+            n_accepted += 1 
+        else:
+            residual = target_prob - draft_prob
+            residual = torch.clip(residual, min = 0)
+            residual = residual / torch.sum(residual) 
+            replacement = sample_from(residual, gen)
+            tokens.append(replacement) 
+            break 
+        
+    if n_accepted == len(draft_ids): 
+        last_token = sample_from(target_probs[-1], gen) 
+        tokens.append(last_token)
+
+        
+    return (tokens, n_accepted)
+
