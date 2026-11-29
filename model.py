@@ -346,3 +346,60 @@ def verify_tokens(target_probs, draft_ids, draft_probs, gen=None):
         
     return (tokens, n_accepted)
 
+# Step 7 - speculative_generate
+import torch
+
+@torch.no_grad()
+def speculative_generate(target, draft_fn, prompt, n, gamma=4, temperature=1.0, gen=None):
+    # TODO: rounds of draft -> one target pass -> verify; count target passes; return (tokens[:n], stats)
+
+    target_passes = 0 
+    accepted = 0 
+    drafted = 0 
+    examined = 0
+    iterations = 0
+    model_input = prompt
+    num_tokens_produced = 0 
+
+    output = [] 
+
+    while num_tokens_produced < n:  
+        draft_ids, draft_probs = draft_fn(model_input, gamma) 
+        new_seq = torch.concat((model_input, draft_ids), dim =0 ) # (B, S, D )
+        target_logits, _ = target(new_seq.unsqueeze(0))   # (1, L + gamma, vocab) 
+
+        start = len(model_input) - 1
+        target_probs = torch.stack([next_probs(target_logits[0, start + i], temperature)
+                                    for i in range(len(draft_ids) + 1)])
+
+        tokens, n_accepted = verify_tokens(target_probs, draft_ids, draft_probs, gen)
+
+        accepted += n_accepted
+        drafted += len(draft_ids)
+        iterations += 1 
+        examined += n_accepted if n_accepted == len(draft_ids) else n_accepted + 1 
+        # check if rounds == target_passes 
+        num_tokens_produced += len(tokens)
+        output.extend(tokens) 
+
+        model_input = torch.cat([model_input, torch.tensor(tokens)])
+    
+    return (output[:n], 
+        {
+            "target_passes": iterations,
+            "rounds": iterations,
+            "drafted": drafted,
+            "examined": examined,
+            "accepted": accepted
+        }
+    )
+
+
+
+
+def tokens_per_pass(tokens, stats):
+    return len(tokens) / stats["target_passes"]
+
+def acceptance_rate(stats):
+    return stats["accepted"] / stats["examined"]
+
