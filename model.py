@@ -252,3 +252,34 @@ def make_models(seed=0, target_steps=300, draft_steps=300):
     draft.eval()
     return tok, data, target, draft
 
+# Step 4 - generate
+import torch
+import torch.nn.functional as F 
+
+def sample_from(probs, gen):
+    # TODO: multinomial draw as an int
+    return int(torch.multinomial(probs, 1, generator=gen).item())
+
+def next_probs(logits_row, temperature):
+    # TODO: softmax at temperature, or one-hot argmax at temperature 0
+    if temperature == 0:
+        p = torch.zeros_like(logits_row, dtype=torch.float)
+        p[logits_row.argmax()] = 1.0
+        return p
+    return F.softmax(logits_row / temperature, dim=-1)
+
+@torch.no_grad()
+def generate(model, prompt, n, temperature=1.0, gen=None):
+    # TODO: prompt pass, then n sampled tokens through the cache; return (tokens, passes) with passes == n
+    tokens = [] 
+    model_input = prompt.unsqueeze(0) 
+    cache = None 
+    for i in range(n):
+        logits, cache = model(model_input, cache) 
+        probs = next_probs(logits[0, -1], temperature) 
+        token = sample_from(probs, gen) 
+        tokens.append(token) 
+        model_input = torch.tensor([[token]])
+
+    return (tokens, i + 1)
+
