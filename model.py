@@ -204,3 +204,51 @@ class TinyGPT(nn.Module):
         
         return logits, new_cache
 
+# Step 3 - train_lm
+import torch
+import torch.nn as nn
+
+def get_batch(data, batch, seq_len, gen):
+    # TODO: random offsets; x and y shifted by one
+    random_ints = torch.randint(0, len(data) - seq_len - 1, (batch,), generator=gen)
+    x = torch.stack([data[i:i + seq_len] for i in random_ints])
+    y = torch.stack([data[i + 1:i + seq_len + 1] for i in random_ints])
+    return x, y
+
+
+def train_lm(model, data, steps, lr=3e-3, batch=32, seq_len=64, seed=0):
+    # TODO: AdamW, cross-entropy, clip at 1.0, return losses
+    gen = torch.Generator().manual_seed(seed) 
+    opt = torch.optim.AdamW(model.parameters(), lr = lr) 
+    model.train() 
+    losses = [] 
+    for _ in range(steps):
+        x, y = get_batch(data, batch, seq_len, gen) 
+        logits, _ = model(x) 
+        loss = nn.functional.cross_entropy(logits.reshape(-1, logits.size(-1)), y.reshape(-1))
+        opt.zero_grad()
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        opt.step()
+        losses.append(loss.item())
+    return losses
+
+def make_models(seed=0, target_steps=300, draft_steps=300):
+    # TODO: corpus, tokenizer, data tensor; target (64, 2, 4) and draft (32, 1, 2); train; eval
+    text = make_corpus(400, seed)
+    tok = CharTokenizer(text)
+    data = torch.tensor(tok.encode(text), dtype=torch.long)
+    vocab = tok.vocab  # int (vocab size), per step 1's tests
+
+    torch.manual_seed(seed)
+    target = TinyGPT(vocab, 64, 2, 4)
+    torch.manual_seed(seed + 1)
+    draft = TinyGPT(vocab, 32, 1, 2)
+
+    train_lm(target, data, target_steps, seed=seed)
+    train_lm(draft, data, draft_steps, seed=seed)
+
+    target.eval()
+    draft.eval()
+    return tok, data, target, draft
+
