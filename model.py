@@ -283,3 +283,31 @@ def generate(model, prompt, n, temperature=1.0, gen=None):
 
     return (tokens, i + 1)
 
+# Step 5 - draft_tokens
+import torch
+
+@torch.no_grad()
+def draft_tokens(draft, prefix, gamma, temperature=1.0, gen=None):
+    # TODO: gamma sequential samples from the draft; return (ids (gamma,), probs (gamma, vocab))
+    draft_ids = [] 
+    draft_probs = [] 
+    cache = None 
+    model_input = prefix 
+    for i in range(gamma): 
+        logits, cache = draft(model_input.unsqueeze(0), cache)
+        probs = next_probs(logits[0, -1], temperature)
+        draft_id = sample_from(probs, gen)
+        draft_ids.append(draft_id) 
+        draft_probs.append(probs) 
+        model_input = torch.tensor([draft_id], dtype=torch.long, device=prefix.device)   # (1,)
+    
+    draft_ids = torch.tensor(draft_ids, dtype=torch.long)
+    draft_probs = torch.stack(draft_probs)
+    return (draft_ids, draft_probs)
+
+def model_draft_fn(draft, temperature=1.0, gen=None):
+    # TODO: closure f(prefix, gamma)
+    def f(prefix, gamma):
+        return draft_tokens(draft, prefix, gamma, temperature, gen)
+    return f
+
