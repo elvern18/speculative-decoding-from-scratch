@@ -772,3 +772,47 @@ def medusa_generate(target, heads, prompt, n, temperature=1.0, gen=None):
 
     return out[:n], stats
 
+# Step 14 - speedup_table
+import torch
+
+def simulated_speedup(tokens_per_pass, gamma, draft_cost):
+    return tokens_per_pass / (1 + gamma * draft_cost) 
+
+def speedup_table(rows, draft_costs):
+    lines = []
+    for name, tokens, stats, gamma in rows:
+        tpp = tokens_per_pass(tokens, stats)
+        cost = draft_costs.get(name, 0.0)
+        speedup = simulated_speedup(tpp, gamma, cost)
+        lines.append(f"{name:12s} tokens/pass {tpp:5.2f}  draft cost {gamma * cost:4.2f}  speedup {speedup:4.2f}x")
+    return lines
+
+def best_method(lines):
+    def speedup(line):
+        return float(line.rsplit("speedup", 1)[1].strip().rstrip("x"))
+    return max(lines, key=speedup).split()[0]
+
+def run_all_methods(target, draft, ngram, heads, prompt, n, gamma=4, seed=0):
+    # TODO: rows (name, tokens, stats, gamma) for plain, draft-target, ngram, medusa
+    
+    rows = []
+
+    g = torch.Generator().manual_seed(seed)
+    tokens, passes = generate(target, prompt, n, gen=g)
+    stats = {"target_passes": passes, "rounds": passes, "drafted": 0, "examined": 0, "accepted": 0}
+    rows.append(("plain", tokens, stats, 0))
+
+    g = torch.Generator().manual_seed(seed)
+    tokens, stats = speculative_generate(target, model_draft_fn(draft, gen=g), prompt, n, gamma, gen=g)
+    rows.append(("draft-target", tokens, stats, gamma))
+
+    g = torch.Generator().manual_seed(seed)
+    tokens, stats = ngram_speculation(target, ngram, prompt, n, gamma=gamma, gen=g)
+    rows.append(("ngram", tokens, stats, gamma))
+
+    g = torch.Generator().manual_seed(seed)
+    tokens, stats = medusa_generate(target, heads, prompt, n, gen=g)
+    rows.append(("medusa", tokens, stats, heads.k))
+
+    return rows
+
