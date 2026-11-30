@@ -720,3 +720,55 @@ def train_medusa(target, heads, data, steps, lr=3e-3, batch=32, seq_len=64, seed
 
     return losses
 
+# Step 13 - medusa_generate
+import torch
+
+@torch.no_grad()
+def medusa_draft(heads, hidden_row, temperature=1.0, gen=None):
+    # TODO: sample one token from each head; (ids (k,), probs (k, vocab))
+    logits = heads(hidden_row)                                   # (k, vocab)
+    probs = torch.stack([next_probs(row, temperature) for row in logits])
+    ids = torch.tensor([sample_from(p, gen) for p in probs], dtype=torch.long)
+    return ids, probs                        
+
+@torch.no_grad()
+def medusa_generate(target, heads, prompt, n, temperature=1.0, gen=None):
+    # TODO: one target pass per round; carry ids, x_next and hidden between rounds
+    stats = {"target_passes": 0, "rounds": 0, "drafted": 0, "examined": 0, "accepted": 0}
+    out = []
+
+    # Prompt pass: x_next = token after the prompt; hidden = the row that predicted it.
+    logits, _, hid = target(prompt.unsqueeze(0), return_hidden=True)
+    stats["target_passes"] += 1
+    x_next = sample_from(next_probs(logits[0, -1], temperature), gen)
+    hidden = hid[0, -1]                                          # (d,)
+    ids = prompt
+
+    while len(out) < n:
+        draft_ids, draft_probs = medusa_draft(heads, hidden, temperature, gen)
+        k = len(draft_ids)
+
+        seq = torch.cat([ids, torch.tensor([x_next]), draft_ids])
+        logits, _, hid = target(seq.unsqueeze(0), return_hidden=True)
+        stats["target_passes"] += 1
+
+        pos = len(ids)                                           # position of x_next
+        target_probs = torch.stack([next_probs(logits[0, pos + i], temperature)
+                                    for i in range(k + 1)])      # (k + 1, vocab)
+
+        tokens, a = verify_tokens(target_probs, draft_ids, draft_probs, gen)
+        tokens = [int(t) for t in tokens]                        # a accepted + 1 extra
+
+        new = [x_next] + tokens[:a]
+        out.extend(new)
+        ids = torch.cat([ids, torch.tensor(new, dtype=torch.long)])
+        x_next = tokens[a]                                       # extra token → next round
+        hidden = hid[0, pos + a]                                 # row at last accepted position
+
+        stats["rounds"] += 1
+        stats["drafted"] += k
+        stats["accepted"] += a
+        stats["examined"] += a + (1 if a < k else 0)
+
+    return out[:n], stats
+
