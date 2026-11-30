@@ -626,3 +626,97 @@ def compare_drafters(target, draft, ngram, prompt, n, gamma=4, seed=0):
         "ngram": ngram_tokens_per_pass
     }
 
+# Step 12 - MedusaHeads
+import torch
+import torch.nn as nn
+import torch.nn.functional as F 
+
+class MedusaHeads(nn.Module):
+    def __init__(self, d, vocab, k):
+        super().__init__()
+        # TODO: k heads Linear(d, d) -> SiLU -> Linear(d, vocab)
+        self.d = d 
+        self.vocab = vocab 
+        self.k = k 
+        self.heads = nn.ModuleList([
+            nn.Sequential(
+                nn.Linear(d, d),
+                nn.SiLU(),
+                nn.Linear(d, vocab)
+            )
+            for _ in range(k)
+        ])
+         
+    def forward(self, hidden):
+        return torch.stack([
+            head(hidden) for head in self.heads
+        ], dim=0)
+
+def get_medusa_batch(data, batch, seq_len, k, gen):
+    # TODO: x (batch, seq_len); ys (k, batch, seq_len) with ys[j, :, t] = token at t + 2 + j
+    starts = torch.randint(
+        0,
+        len(data) - seq_len - k - 2,
+        (batch,),
+        generator=gen
+    )
+
+    x = torch.stack([
+        data[s : s + seq_len]
+        for s in starts
+    ])
+
+    ys = torch.stack([
+        torch.stack([
+            data[s + j + 2 : s + j + 2 + seq_len]
+            for s in starts
+        ])
+        for j in range(k)
+    ])
+
+    return x, ys
+
+def train_medusa(target, heads, data, steps, lr=3e-3, batch=32, seq_len=64, seed=0):
+    # TODO: frozen target hidden states; train heads on mean cross-entropy; return losses
+    gen = torch.Generator().manual_seed(seed)
+
+    optimizer = torch.optim.AdamW(
+        heads.parameters(),
+        lr=lr
+    )
+
+    losses = []
+
+    target.eval()
+    heads.train()
+
+    for _ in range(steps):
+        x, ys = get_medusa_batch(
+            data, batch, seq_len, len(heads.heads), gen
+        )
+
+        # Get target hidden representations.
+        with torch.no_grad():
+            _, _, hidden = target(x, return_hidden=True)     # (B, T, d)
+
+        # Predict future tokens with all Medusa heads.
+        logits = heads(hidden)
+
+        # logits: (k, batch, seq_len, vocab)
+        # ys:     (k, batch, seq_len)
+
+        k, B, T, V = logits.shape
+
+        loss = F.cross_entropy(
+            logits.reshape(k * B * T, V),
+            ys.reshape(k * B * T)
+        )
+
+        optimizer.zero_grad()
+        loss.backward()
+        optimizer.step()
+
+        losses.append(loss.item())
+
+    return losses
+
