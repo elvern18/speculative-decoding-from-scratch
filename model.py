@@ -495,3 +495,97 @@ def acceptance_by_gamma(target, draft, prompt, n, gammas, gen_seed=0):
     
     return res
 
+# Step 10 - NgramModel
+import torch
+
+class NgramModel:
+    def __init__(self, n, vocab, k=0.1):
+        self.n, self.vocab, self.k = n, vocab, k
+        self.counts = {}
+
+    def fit(self, ids):
+        # TODO: count next tokens per (n-1)-token context
+        for i in range(len(ids) - (self.n - 1)):
+            key = tuple(ids[i: i + self.n - 1])
+            next_token = ids[i + self.n - 1]
+            if key not in self.counts:
+                self.counts[key] = torch.zeros(
+                    self.vocab,
+                    dtype=torch.float32,
+                )
+
+            self.counts[key][next_token] += 1
+            
+    def probs(self, context):
+        if isinstance(context, torch.Tensor):
+            context = context.tolist()
+
+        context_size = self.n - 1
+
+        # Too-short context -> uniform distribution
+        if len(context) < context_size:
+            return torch.full(
+                (self.vocab,),
+                1.0 / self.vocab,
+                dtype=torch.float32,
+            )
+
+        # Only the last n-1 tokens matter
+        context = tuple(context[-context_size:])
+
+        counts = self.counts.get(
+            context,
+            torch.zeros(self.vocab, dtype=torch.float32),
+        )
+
+        total = counts.sum()
+
+        return (counts + self.k) / (
+            total + self.k * self.vocab
+        )
+
+
+    def draft(self, prefix, gamma, gen=None, greedy=False):
+        if isinstance(prefix, torch.Tensor):
+            ids = prefix.clone()
+        else:
+            ids = torch.tensor(prefix, dtype=torch.long)
+
+        probs = []
+
+        for _ in range(gamma):
+            p = self.probs(ids)
+
+            if greedy:
+                next_token = torch.argmax(p)
+            else:
+                next_token = sample_from(p, gen)
+
+            next_token = torch.as_tensor(next_token, dtype=torch.long)
+
+            ids = torch.cat([
+                ids,
+                next_token.reshape(1),
+            ])
+
+            probs.append(p)
+
+        # Return only the newly generated tokens,
+        # plus their probability distributions.
+        new_ids = ids[-gamma:]
+
+        probs = torch.stack(probs)
+
+        return new_ids, probs
+
+    def draft_fn(self, gen=None, greedy=False):
+        def f(prefix, gamma):
+            return self.draft(
+                prefix,
+                gamma,
+                gen=gen,
+                greedy=greedy,
+            )
+
+        return f
+
