@@ -477,11 +477,11 @@ def acceptance_by_gamma(target, draft, prompt, n, gammas, gen_seed=0):
     
 
     res = {} 
-
+    temp = 1.0
     for gamma in gammas:
         gen = torch.Generator().manual_seed(gen_seed) 
-        draft_fn = model_draft_fn(draft, 1, gen)
-        tokens, stats = speculative_generate(target, draft_fn, prompt, n, gamma, 1, gen)
+        draft_fn = model_draft_fn(draft, temp, gen)
+        tokens, stats = speculative_generate(target, draft_fn, prompt, n, gamma, temp, gen)
 
         alpha = acceptance_rate(stats)
         measured = tokens_per_pass(tokens, stats) 
