@@ -403,3 +403,61 @@ def tokens_per_pass(tokens, stats):
 def acceptance_rate(stats):
     return stats["accepted"] / stats["examined"]
 
+# Step 8 - check_distribution
+import torch
+
+@torch.no_grad()
+def exact_next_probs(model, prefix, temperature=1.0):
+    logits, _ = model(prefix.unsqueeze(0))
+    probs = next_probs(logits[0, -1], temperature)
+    return probs 
+
+def total_variation(p, q):
+    return float(0.5 * (p - q).abs().sum())   
+
+@torch.no_grad()
+def first_token_histogram(target, draft, prefix, n_samples, gen, accept_all=False):
+    vocab = target.vocab
+    counts = torch.zeros(vocab)
+    p0 = exact_next_probs(target, prefix)                       # target row for draft slot 0
+    bonus_rows = {}                                             # target row after prefix + d, per draft token d
+
+    for _ in range(n_samples):
+        draft_ids, draft_probs = draft_tokens(draft, prefix, 1, 1.0, gen)
+        d = int(draft_ids[0])
+        if accept_all:
+            first = d
+        else:
+            if d not in bonus_rows:
+                seq = torch.cat([prefix, draft_ids])
+                bonus_rows[d] = exact_next_probs(target, seq)
+            target_probs = torch.stack([p0, bonus_rows[d]])     # (gamma + 1, vocab)
+            tokens, _ = verify_tokens(target_probs, draft_ids, draft_probs, gen)
+            first = int(tokens[0])
+        counts[first] += 1
+
+    return counts / n_samples
+
+
+
+@torch.no_grad()
+def hardest_prefix(target, draft, data, length=20, stride=50):
+    best_tv, best_start = -1.0, 0
+    for start in range(0, len(data) - length + 1, stride):
+        window = data[start:start + length]
+        tv = total_variation(exact_next_probs(target, window), exact_next_probs(draft, window))
+        if tv > best_tv:
+            best_tv, best_start = tv, start
+    return data[best_start:best_start + length]
+
+def check_distribution(target, draft, prefix, n_samples=2000, gen=None):
+    # TODO: {'tv_speculative', 'tv_accept_all', 'tv_draft'}
+    p_target = exact_next_probs(target, prefix)
+    spec = first_token_histogram(target, draft, prefix, n_samples, gen, accept_all=False)
+    naive = first_token_histogram(target, draft, prefix, n_samples, gen, accept_all=True)
+    return {
+        "tv_speculative": total_variation(spec, p_target),
+        "tv_accept_all": total_variation(naive, p_target),
+        "tv_draft": total_variation(exact_next_probs(draft, prefix), p_target),
+    }
+
