@@ -461,3 +461,37 @@ def check_distribution(target, draft, prefix, n_samples=2000, gen=None):
         "tv_draft": total_variation(exact_next_probs(draft, prefix), p_target),
     }
 
+# Step 9 - expected_tokens_per_pass
+import torch
+
+def expected_tokens_per_pass(alpha, gamma):
+    if alpha < 1: 
+        return (1 - alpha ** (gamma + 1)) / (1 - alpha) 
+    elif alpha == 1:
+        return gamma + 1 
+    else:
+        return 
+
+def acceptance_by_gamma(target, draft, prompt, n, gammas, gen_seed=0):
+    # TODO: gamma -> {'alpha', 'measured', 'formula'}
+    
+
+    res = {} 
+
+    for gamma in gammas:
+        gen = torch.Generator().manual_seed(gen_seed) 
+        draft_fn = model_draft_fn(draft, 1, gen)
+        tokens, stats = speculative_generate(target, draft_fn, prompt, n, gamma, 1, gen)
+
+        alpha = acceptance_rate(stats)
+        measured = tokens_per_pass(tokens, stats) 
+        formula = expected_tokens_per_pass(alpha, gamma)
+    
+        res[gamma] = {
+            "alpha": alpha,
+            "measured": measured,
+            "formula": formula
+        }
+    
+    return res
+
