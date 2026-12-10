@@ -1,11 +1,11 @@
 """
-Speculative Decoding from Scratch in PyTorch scaffold.
+Speculative Decoding from Scratch in PyTorch demo.
 
-Run this with: python scaffold.py
-Uses functions defined in model.py.
+Run this with: python demo.py
+Uses the functions in the specdec package.
 """
 
-from model import *  # noqa: F401, F403 (pulls in your solution functions)
+from specdec import *  # noqa: F401, F403 (all 37 definitions)
 
 """Speculative Decoding from Scratch in PyTorch (Inference Engineering, chapter 5.2).
 
