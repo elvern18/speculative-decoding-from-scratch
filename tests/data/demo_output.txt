@@ -1,0 +1,17 @@
+plain decoding: 150 tokens in 150 target passes, 1.00 tokens per pass
+  sample: 'rho lambda omicron kappa stream psilon rhead. st dead d o. t'
+
+draft-target (gamma 4): 150 tokens in 83 target passes, 1.81 tokens per pass, acceptance 0.46
+  distribution check at the prefix where draft and target disagree most (TV draft vs target 0.905):
+    verified speculative samples vs target: TV 0.005   accept-everything: TV 0.906
+  tokens per pass by draft length: gamma 1: 1.49 (formula 1.49)  gamma 2: 1.61 (formula 1.60)  gamma 4: 1.81 (formula 1.80)  gamma 8: 1.83 (formula 1.84)
+
+n-gram draft (4-gram table, gamma 4): 1.60 tokens per pass, acceptance 0.39
+medusa (3 heads, loss 3.30 -> 1.45): 1.69 tokens per pass, acceptance 0.43
+
+simulated speedup with per-token draft costs 0.08 (model), 0.00 (n-gram), 0.02 (medusa):
+  plain        tokens/pass  1.00  draft cost 0.00  speedup 1.00x
+  draft-target tokens/pass  1.81  draft cost 0.32  speedup 1.37x
+  ngram        tokens/pass  1.60  draft cost 0.00  speedup 1.60x
+  medusa       tokens/pass  1.69  draft cost 0.06  speedup 1.59x
+  best method on this workload: ngram
