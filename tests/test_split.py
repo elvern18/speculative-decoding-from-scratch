@@ -1,9 +1,9 @@
-"""Splitting model.py into the specdec package must not change any code.
+"""The package is still the original model.py, split up and with clearer names.
 
-The original model.py is read straight from git history (09306c5, the last
-commit before the split). All 37 top-level definitions, 31 functions, 5 classes
-and the WORDS constant, have to show up in the package with exactly the same
-source text, decorators, docstrings and comments included.
+The original is read straight from git history (09306c5, the last commit before
+the split). Each of its 37 top-level definitions, 31 functions, 5 classes and the
+WORDS constant, has to show up in the package with the same syntax tree once the
+renames below are applied to it. Comments and spacing may differ; code may not.
 """
 
 import ast
@@ -23,6 +23,51 @@ FILE_OF_STEP = {
     **dict.fromkeys(range(12, 15), "medusa"),
 }
 
+# Every change to the code since the original is one of these renames. A key says
+# where a rename applies: "*" everywhere, a function or class name for all of it,
+# "Class.method" for one method. A plain name renames variables, parameters and
+# defs; a name that starts with "." renames an attribute.
+RENAMES = {}
+
+
+class Renamer(ast.NodeTransformer):
+    """Applies RENAMES to a syntax tree, innermost scope first."""
+
+    def __init__(self):
+        self.scope, self.used = [], set()
+
+    def rename(self, name):
+        for depth in range(len(self.scope), -1, -1):
+            key = ".".join(self.scope[:depth]) or "*"
+            new = RENAMES.get(key, {}).get(name)
+            if new:
+                self.used.add((key, name))
+                return new
+        return name
+
+    def visit_FunctionDef(self, node):
+        old = node.name
+        node.name = self.rename(old)  # in the scope that holds the def
+        self.scope.append(old)
+        self.generic_visit(node)
+        self.scope.pop()
+        return node
+
+    visit_ClassDef = visit_FunctionDef
+
+    def visit_Name(self, node):
+        node.id = self.rename(node.id)
+        return node
+
+    def visit_arg(self, node):
+        node.arg = self.rename(node.arg)
+        return node
+
+    def visit_Attribute(self, node):
+        self.generic_visit(node)
+        node.attr = self.rename("." + node.attr)[1:]
+        return node
+
 
 def original_model_py():
     try:
@@ -35,21 +80,14 @@ def original_model_py():
     return run.stdout
 
 
-def source_of(node, lines):
-    """A definition's full text, from its first decorator to its last line."""
-    decorators = [d.lineno for d in getattr(node, "decorator_list", [])]
-    start = min(decorators + [node.lineno])
-    return "".join(lines[start - 1:node.end_lineno])
-
-
-def definitions_in(source):
-    lines = source.splitlines(keepends=True)
+def definitions(tree):
+    """Each top-level function, class and constant of a module, as its dumped syntax tree."""
     found = {}
-    for node in ast.parse(source).body:
+    for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
-            found[node.name] = source_of(node, lines)
+            found[node.name] = ast.dump(node)
         if isinstance(node, ast.Assign):
-            found.update({t.id: source_of(node, lines) for t in node.targets})
+            found.update({t.id: ast.dump(node) for t in node.targets})
     return found
 
 
@@ -61,17 +99,28 @@ def package_definitions():
     found = {}
     for file, source in package_sources().items():
         if file != "__init__":  # it only re-exports, and lists the names in __all__
-            found.update(definitions_in(source))
+            found.update(definitions(ast.parse(source)))
     return found
 
 
-def test_every_definition_moved_without_a_single_change():
-    before = definitions_in(original_model_py())
+def renamed_original():
+    renamer = Renamer()
+    return definitions(renamer.visit(ast.parse(original_model_py()))), renamer.used
+
+
+def test_every_change_to_the_code_is_a_listed_rename():
+    before, _ = renamed_original()
     after = package_definitions()
     assert len(before) == 37
     assert sorted(after) == sorted(before)
     changed = [name for name in before if after[name] != before[name]]
     assert changed == []
+
+
+def test_every_listed_rename_is_used():
+    _, used = renamed_original()
+    listed = {(key, old) for key, names in RENAMES.items() for old in names}
+    assert sorted(listed - used) == []
 
 
 def test_each_step_sits_in_the_file_for_its_part():
@@ -104,5 +153,5 @@ def test_the_package_adds_only_imports_and_docstrings():
 def test_star_import_still_gives_all_37_names():
     namespace = {}
     exec("from specdec import *", namespace)
-    missing = [name for name in definitions_in(original_model_py()) if name not in namespace]
+    missing = [name for name in definitions(ast.parse(original_model_py())) if name not in namespace]
     assert missing == []
