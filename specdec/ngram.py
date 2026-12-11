@@ -33,7 +33,7 @@ class NgramModel:
                 )
 
             self.counts[key][next_token] += 1
-            
+
     def probs(self, context):
         if isinstance(context, torch.Tensor):
             context = context.tolist()
@@ -115,18 +115,18 @@ def ngram_speculation(target, ngram, prompt, n, gamma=4, gen=None):
     return speculative_generate(target, draft_fn, prompt, n, gamma, temp, gen)
 
 def prompt_lookup_model(prompt, n, vocab):
-    ngram = NgramModel(n, vocab) 
+    ngram = NgramModel(n, vocab)
     ngram.fit(prompt)
-    return ngram 
+    return ngram
 
 def compare_drafters(target, draft, ngram, prompt, n, gamma=4, seed=0):
     # TODO: {'model': tokens_per_pass, 'ngram': tokens_per_pass}
 
-    gen = torch.Generator().manual_seed(seed) 
+    gen = torch.Generator().manual_seed(seed)
     ngram_tokens, ngram_stats = ngram_speculation(target, ngram, prompt, n, gamma, gen)
 
-    temperature = 1.0 
-    gen = torch.Generator().manual_seed(seed) 
+    temperature = 1.0
+    gen = torch.Generator().manual_seed(seed)
     draft_fn = model_draft_fn(draft, temperature, gen = gen)
     draft_tokens, draft_stats = speculative_generate(target, draft_fn, prompt, n, gamma, temperature, gen)
 

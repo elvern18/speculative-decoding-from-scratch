@@ -21,9 +21,9 @@ class MedusaHeads(nn.Module):
     def __init__(self, d, vocab, k):
         super().__init__()
         # TODO: k heads Linear(d, d) -> SiLU -> Linear(d, vocab)
-        self.d = d 
-        self.vocab = vocab 
-        self.k = k 
+        self.d = d
+        self.vocab = vocab
+        self.k = k
         self.heads = nn.ModuleList([
             nn.Sequential(
                 nn.Linear(d, d),
@@ -32,7 +32,7 @@ class MedusaHeads(nn.Module):
             )
             for _ in range(k)
         ])
-         
+
     def forward(self, hidden):
         return torch.stack([
             head(hidden) for head in self.heads
@@ -114,7 +114,7 @@ def medusa_draft(heads, hidden_row, temperature=1.0, gen=None):
     logits = heads(hidden_row)                                   # (k, vocab)
     probs = torch.stack([next_probs(row, temperature) for row in logits])
     ids = torch.tensor([sample_from(p, gen) for p in probs], dtype=torch.long)
-    return ids, probs                        
+    return ids, probs
 
 @torch.no_grad()
 def medusa_generate(target, heads, prompt, n, temperature=1.0, gen=None):
@@ -160,7 +160,7 @@ def medusa_generate(target, heads, prompt, n, temperature=1.0, gen=None):
 
 # Step 14 - speedup_table
 def simulated_speedup(tokens_per_pass, gamma, draft_cost):
-    return tokens_per_pass / (1 + gamma * draft_cost) 
+    return tokens_per_pass / (1 + gamma * draft_cost)
 
 def speedup_table(rows, draft_costs):
     lines = []
@@ -178,7 +178,7 @@ def best_method(lines):
 
 def run_all_methods(target, draft, ngram, heads, prompt, n, gamma=4, seed=0):
     # TODO: rows (name, tokens, stats, gamma) for plain, draft-target, ngram, medusa
-    
+
     rows = []
 
     g = torch.Generator().manual_seed(seed)
