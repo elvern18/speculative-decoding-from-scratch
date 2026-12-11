@@ -6,8 +6,6 @@ make_models trains a target and a smaller draft on the same text. generate is
 the baseline: one new token per target pass. Steps 1 to 4.
 """
 
-import math
-
 import numpy as np
 import torch
 import torch.nn as nn
@@ -21,82 +19,82 @@ WORDS = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "
          "prefill", "draft", "verify", "accept", "reject", "sample", "layer", "head", "logit", "stream"]
 
 def make_corpus(n_sentences=400, seed=0):
-    # TODO: successor table, then sentences from the chain; return one string
+    # A successor table, then sentences from the chain; returns one string.
     rng = np.random.default_rng(seed)
-    n = len(WORDS)
+    n_words = len(WORDS)
 
     # Three likely successors per word index, computed in word order.
-    successors = [rng.choice(n, size=3, replace=False) for _ in range(n)]
+    successors = [rng.choice(n_words, size=3, replace=False) for _ in range(n_words)]
 
     sentences = []
     for _ in range(n_sentences):
-        w = int(rng.integers(n))
+        word_id = int(rng.integers(n_words))
         length = int(rng.integers(5, 10))
-        words = [WORDS[w]]
+        words = [WORDS[word_id]]
         for _ in range(length):
             if rng.random() < 0.9:
-                w = int(successors[w][rng.integers(3)])
+                word_id = int(successors[word_id][rng.integers(3)])
             else:
-                w = int(rng.integers(n))
-            words.append(WORDS[w])
+                word_id = int(rng.integers(n_words))
+            words.append(WORDS[word_id])
         sentences.append(" ".join(words) + ".")
     return " ".join(sentences)
 
 
 class CharTokenizer:
     def __init__(self, text):
-        # TODO: sorted character set, stoi/itos
+        # The sorted character set, then stoi and itos.
         self.text = text
-        self._vocab = sorted(set(text))
-        self.stoi = {char: i for i, char in enumerate(self._vocab)}
-        self.itos = {i: char for i, char in enumerate(self._vocab)}
+        self._chars = sorted(set(text))
+        self.stoi = {char: i for i, char in enumerate(self._chars)}
+        self.itos = {i: char for i, char in enumerate(self._chars)}
 
-    def encode(self, s):
-        return [self.stoi[char] for char in s]
+    def encode(self, text):
+        return [self.stoi[char] for char in text]
 
     def decode(self, ids):
         return "".join(self.itos[i] for i in ids)
 
     @property
-    def vocab(self):
-        return len(self._vocab)
+    def vocab_size(self):
+        return len(self._chars)
 
 
 # Step 2 - TinyGPT
 class Block(nn.Module):
-    def __init__(self, d, n_heads):
+    def __init__(self, d_model, n_heads):
         super().__init__()
-        # TODO: ln1, ln2, qkv, proj, mlp, n_heads
+        # LayerNorms ln1 and ln2, the qkv and output projections, and the MLP.
         self.n_heads = n_heads
-        self.qkv = nn.Linear(d, 3 * d)
-        self.proj = nn.Linear(d, d)
-        self.mlp = nn.Sequential(nn.Linear(d, 4 * d), nn.GELU(), nn.Linear(4 * d, d))
-        self.ln1 = nn.LayerNorm(d)
-        self.ln2 = nn.LayerNorm(d)
-        self.head_dim = d // n_heads
+        self.qkv = nn.Linear(d_model, 3 * d_model)
+        self.proj = nn.Linear(d_model, d_model)
+        self.mlp = nn.Sequential(nn.Linear(d_model, 4 * d_model), nn.GELU(), nn.Linear(4 * d_model, d_model))
+        self.ln1 = nn.LayerNorm(d_model)
+        self.ln2 = nn.LayerNorm(d_model)
+        self.head_dim = d_model // n_heads
 
 
-    def forward(self, x, kv=None):
-        # TODO: pre-norm attention with cached k/v and an absolute-position causal mask, then the MLP
-        B, T, d = x.shape
+    def forward(self, x, kv_cache=None):
+        # Pre-norm attention with cached k/v and an absolute-position causal mask, then the MLP.
+        B, T, d_model = x.shape
 
-        h = self.ln1(x)
-        qkv = self.qkv(h)  # (B, T, 3d)
+        x_norm = self.ln1(x)
+        qkv = self.qkv(x_norm)  # (B, T, 3 * d_model)
         q, k, v = qkv.chunk(3, dim = -1)
 
-        # (B, T, d) -> (B, H, T, head_dim)
+        # (B, T, d_model) -> (B, H, T, head_dim)
         q = q.view(B, T, self.n_heads, self.head_dim).transpose(1, 2)
         k = k.view(B, T, self.n_heads, self.head_dim).transpose(1, 2)
         v = v.view(B, T, self.n_heads, self.head_dim).transpose(1, 2)
 
         # append kv cache
-        if kv is not None:
-            k_past, v_past = kv
-            seq_past = k_past.shape[2]
+        if kv_cache is not None:
+            k_past, v_past = kv_cache
+            past_len = k_past.shape[2]
             k_all = torch.cat([k_past, k], dim = 2)
             v_all = torch.cat([v_past, v], dim = 2)
         else:
-            seq_past = 0
+            past_len = 0
             k_all = k
             v_all = v
 
@@ -105,49 +103,49 @@ class Block(nn.Module):
         scores = scores / (self.head_dim ** 0.5)
 
         # scores:
-        # (B, H, T, seq_past + T)
+        # (B, H, T, past_len + T)
         #
         # Query i has absolute position:
-        #     S_past + i
+        #     past_len + i
         #
         # Therefore it can attend to keys:
-        #     0 ... S_past + i
+        #     0 ... past_len + i
         #
         # The cached keys are ALWAYS visible.
         # Within the newly generated T tokens, we need a lower
         # triangular mask.
 
-        seq_total = seq_past + T
-        q_pos = torch.arange(
-            seq_past,
-            seq_total
+        total_len = past_len + T
+        query_pos = torch.arange(
+            past_len,
+            total_len
         )
 
         # Absolute positions of all keys:
-        # [0, 1, ..., S_total - 1]
-        k_pos = torch.arange(
-            seq_total,
+        # [0, 1, ..., total_len - 1]
+        key_pos = torch.arange(
+            total_len,
             device=x.device,
         )
 
         # True where attention is allowed.
-        mask = k_pos.unsqueeze(0) <= q_pos.unsqueeze(1)
-        # (T, S_total)
+        mask = key_pos.unsqueeze(0) <= query_pos.unsqueeze(1)
+        # (T, total_len)
 
         scores = scores.masked_fill(
             ~mask,
             torch.finfo(scores.dtype).min,
         )
 
-        attn = torch.softmax(scores, dim=-1)
+        weights = torch.softmax(scores, dim=-1)
 
-        out = attn @ v_all  # (B, H, T, head_dim)
+        attn_out = weights @ v_all  # (B, H, T, head_dim)
 
-        # (B, H, T, head_dim) -> (B, T, d)
-        out = out.transpose(1, 2).contiguous().view(B, T, d)
+        # (B, H, T, head_dim) -> (B, T, d_model)
+        attn_out = attn_out.transpose(1, 2).contiguous().view(B, T, d_model)
 
         # Attention output projection
-        x = x + self.proj(out)
+        x = x + self.proj(attn_out)
 
         x = x + self.mlp(self.ln2(x))
 
@@ -155,25 +153,25 @@ class Block(nn.Module):
 
 
 class TinyGPT(nn.Module):
-    def __init__(self, vocab, d, n_layers, n_heads, max_len=512):
+    def __init__(self, vocab_size, d_model, n_layers, n_heads, max_len=512):
         super().__init__()
-        # TODO: tok, pos, blocks, ln, head
-        self.vocab = vocab
-        self.d = d
+        # Token and position embeddings, the blocks, a final LayerNorm and the LM head.
+        self.vocab_size = vocab_size
+        self.d_model = d_model
         self.n_layers = n_layers
         self.n_heads = n_heads
         self.max_len = max_len
 
-        self.tok = nn.Embedding(vocab, d)
-        self.pos = nn.Embedding(max_len, d)
-        self.blocks = nn.ModuleList([Block(d, n_heads) for _ in range(n_layers)])
-        self.head = nn.Linear(d, vocab, bias = False)
-        self.ln = nn.LayerNorm(d)
+        self.tok_emb = nn.Embedding(vocab_size, d_model)
+        self.pos_emb = nn.Embedding(max_len, d_model)
+        self.blocks = nn.ModuleList([Block(d_model, n_heads) for _ in range(n_layers)])
+        self.lm_head = nn.Linear(d_model, vocab_size, bias = False)
+        self.ln_final = nn.LayerNorm(d_model)
 
-    def forward(self, idx, cache=None, return_hidden=False):
-        # TODO: positions offset by the cached length; return (logits, new_cache[, hidden])
+    def forward(self, token_ids, cache=None, return_hidden=False):
+        # Positions offset by the cached length; returns (logits, new_cache[, hidden]).
 
-        B, T = idx.shape
+        B, T = token_ids.shape
         if cache is None:
             past_len = 0
             cache = [None] * len(self.blocks)
@@ -185,13 +183,13 @@ class TinyGPT(nn.Module):
                 past_len = 0
 
         # token and positional embeddings
-        tok = self.tok(idx)
+        tok_emb = self.tok_emb(token_ids)
         positions = torch.arange(
             past_len,
             past_len + T,
         )
 
-        x = tok + self.pos(positions)[None, : , :]
+        x = tok_emb + self.pos_emb(positions)[None, : , :]
 
         # transformer blocks
         new_cache = []
@@ -199,8 +197,8 @@ class TinyGPT(nn.Module):
             x, block_cache = block(x, block_cache)
             new_cache.append(block_cache)
 
-        hidden = self.ln(x)
-        logits = self.head(hidden)
+        hidden = self.ln_final(x)
+        logits = self.lm_head(hidden)
 
         if return_hidden:
             return logits, new_cache, hidden
@@ -209,71 +207,71 @@ class TinyGPT(nn.Module):
 
 
 # Step 3 - train_lm
-def get_batch(data, batch, seq_len, gen):
-    # TODO: random offsets; x and y shifted by one
-    random_ints = torch.randint(0, len(data) - seq_len - 1, (batch,), generator=gen)
-    x = torch.stack([data[i:i + seq_len] for i in random_ints])
-    y = torch.stack([data[i + 1:i + seq_len + 1] for i in random_ints])
+def get_batch(data, batch_size, seq_len, gen):
+    # Random start offsets; y is x shifted by one.
+    starts = torch.randint(0, len(data) - seq_len - 1, (batch_size,), generator=gen)
+    x = torch.stack([data[i:i + seq_len] for i in starts])
+    y = torch.stack([data[i + 1:i + seq_len + 1] for i in starts])
     return x, y
 
 
-def train_lm(model, data, steps, lr=3e-3, batch=32, seq_len=64, seed=0):
-    # TODO: AdamW, cross-entropy, clip at 1.0, return losses
+def train_lm(model, data, steps, lr=3e-3, batch_size=32, seq_len=64, seed=0):
+    # AdamW, cross-entropy, gradients clipped at 1.0; returns the losses.
     gen = torch.Generator().manual_seed(seed)
-    opt = torch.optim.AdamW(model.parameters(), lr = lr)
+    optimizer = torch.optim.AdamW(model.parameters(), lr = lr)
     model.train()
     losses = []
     for _ in range(steps):
-        x, y = get_batch(data, batch, seq_len, gen)
+        x, y = get_batch(data, batch_size, seq_len, gen)
         logits, _ = model(x)
         loss = nn.functional.cross_entropy(logits.reshape(-1, logits.size(-1)), y.reshape(-1))
-        opt.zero_grad()
+        optimizer.zero_grad()
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-        opt.step()
+        optimizer.step()
         losses.append(loss.item())
     return losses
 
 def make_models(seed=0, target_steps=300, draft_steps=300):
-    # TODO: corpus, tokenizer, data tensor; target (64, 2, 4) and draft (32, 1, 2); train; eval
+    # Corpus, tokenizer, data; target (d_model, layers, heads) = (64, 2, 4), draft (32, 1, 2); train; eval.
     text = make_corpus(400, seed)
-    tok = CharTokenizer(text)
-    data = torch.tensor(tok.encode(text), dtype=torch.long)
-    vocab = tok.vocab  # int (vocab size), per step 1's tests
+    tokenizer = CharTokenizer(text)
+    data = torch.tensor(tokenizer.encode(text), dtype=torch.long)
+    vocab_size = tokenizer.vocab_size
 
     torch.manual_seed(seed)
-    target = TinyGPT(vocab, 64, 2, 4)
+    target = TinyGPT(vocab_size, 64, 2, 4)
     torch.manual_seed(seed + 1)
-    draft = TinyGPT(vocab, 32, 1, 2)
+    draft = TinyGPT(vocab_size, 32, 1, 2)
 
     train_lm(target, data, target_steps, seed=seed)
     train_lm(draft, data, draft_steps, seed=seed)
 
     target.eval()
     draft.eval()
-    return tok, data, target, draft
+    return tokenizer, data, target, draft
 
 
 # Step 4 - generate
 def sample_from(probs, gen):
-    # TODO: multinomial draw as an int
+    # One multinomial draw, as an int.
     return int(torch.multinomial(probs, 1, generator=gen).item())
 
 def next_probs(logits_row, temperature):
-    # TODO: softmax at temperature, or one-hot argmax at temperature 0
+    # Softmax at the temperature, or a one-hot argmax at temperature 0.
     if temperature == 0:
-        p = torch.zeros_like(logits_row, dtype=torch.float)
-        p[logits_row.argmax()] = 1.0
-        return p
+        one_hot = torch.zeros_like(logits_row, dtype=torch.float)
+        one_hot[logits_row.argmax()] = 1.0
+        return one_hot
     return F.softmax(logits_row / temperature, dim=-1)
 
 @torch.no_grad()
-def generate(model, prompt, n, temperature=1.0, gen=None):
-    # TODO: prompt pass, then n sampled tokens through the cache; return (tokens, passes) with passes == n
+def generate(model, prompt, n_new, temperature=1.0, gen=None):
+    # Prompt pass, then n_new sampled tokens through the cache; returns (tokens, passes), passes == n_new.
     tokens = []
     model_input = prompt.unsqueeze(0)
     cache = None
-    for i in range(n):
+    for i in range(n_new):
         logits, cache = model(model_input, cache)
         probs = next_probs(logits[0, -1], temperature)
         token = sample_from(probs, gen)

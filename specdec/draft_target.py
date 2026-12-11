@@ -15,12 +15,12 @@ from .target import next_probs, sample_from
 # Step 5 - draft_tokens
 @torch.no_grad()
 def draft_tokens(draft, prefix, gamma, temperature=1.0, gen=None):
-    # TODO: gamma sequential samples from the draft; return (ids (gamma,), probs (gamma, vocab))
+    # gamma samples from the draft, one after another; returns (draft_ids (gamma,), draft_probs (gamma, vocab_size)).
     draft_ids = []
     draft_probs = []
     cache = None
     model_input = prefix
-    for i in range(gamma):
+    for _ in range(gamma):
         logits, cache = draft(model_input.unsqueeze(0), cache)
         probs = next_probs(logits[0, -1], temperature)
         draft_id = sample_from(probs, gen)
@@ -33,32 +33,32 @@ def draft_tokens(draft, prefix, gamma, temperature=1.0, gen=None):
     return (draft_ids, draft_probs)
 
 def model_draft_fn(draft, temperature=1.0, gen=None):
-    # TODO: closure f(prefix, gamma)
-    def f(prefix, gamma):
+    # A closure draft_fn(prefix, gamma).
+    def draft_fn(prefix, gamma):
         return draft_tokens(draft, prefix, gamma, temperature, gen)
-    return f
+    return draft_fn
 
 
 # Step 6 - verify_tokens
 def verify_tokens(target_probs, draft_ids, draft_probs, gen=None):
-    # TODO: accept with prob min(1, p/q); on first rejection resample from max(0, p - q) and stop;
-    # if all accepted, sample a bonus from the last row. Return (tokens, n_accepted).
+    # Accept with probability min(1, p/q); at the first rejection, resample from max(0, p - q) and stop;
+    # if all are accepted, sample a bonus from the last row. Returns (tokens, n_accepted).
 
     tokens = []
     n_accepted = 0
 
     for i in range(len(draft_ids)):
-        x = draft_ids[i]
-        target_prob = target_probs[i]
-        draft_prob = draft_probs[i]
+        token = draft_ids[i]
+        p_row = target_probs[i]
+        q_row = draft_probs[i]
 
         u = torch.rand((), generator=gen)
 
-        if u < min(1, target_prob[x] / draft_prob[x]):
-            tokens.append(x)
+        if u < min(1, p_row[token] / q_row[token]):
+            tokens.append(token)
             n_accepted += 1
         else:
-            residual = target_prob - draft_prob
+            residual = p_row - q_row
             residual = torch.clip(residual, min = 0)
             residual = residual / torch.sum(residual)
             replacement = sample_from(residual, gen)
@@ -66,8 +66,8 @@ def verify_tokens(target_probs, draft_ids, draft_probs, gen=None):
             break
 
     if n_accepted == len(draft_ids):
-        last_token = sample_from(target_probs[-1], gen)
-        tokens.append(last_token)
+        bonus = sample_from(target_probs[-1], gen)
+        tokens.append(bonus)
 
 
     return (tokens, n_accepted)
@@ -75,44 +75,44 @@ def verify_tokens(target_probs, draft_ids, draft_probs, gen=None):
 
 # Step 7 - speculative_generate
 @torch.no_grad()
-def speculative_generate(target, draft_fn, prompt, n, gamma=4, temperature=1.0, gen=None):
-    # TODO: rounds of draft -> one target pass -> verify; count target passes; return (tokens[:n], stats)
+def speculative_generate(target, draft_fn, prompt, n_new, gamma=4, temperature=1.0, gen=None):
+    # Rounds of draft -> one target pass -> verify; counts target passes; returns (tokens[:n_new], stats).
 
     target_passes = 0
     accepted = 0
     drafted = 0
     examined = 0
-    iterations = 0
-    model_input = prompt
-    num_tokens_produced = 0
+    rounds = 0
+    context = prompt
+    n_produced = 0
 
     output = []
 
-    while num_tokens_produced < n:
-        draft_ids, draft_probs = draft_fn(model_input, gamma)
-        new_seq = torch.concat((model_input, draft_ids), dim =0 ) # (B, S, D )
-        target_logits, _ = target(new_seq.unsqueeze(0))   # (1, L + gamma, vocab)
+    while n_produced < n_new:
+        draft_ids, draft_probs = draft_fn(context, gamma)
+        seq = torch.concat((context, draft_ids), dim =0 )  # (len(context) + gamma,)
+        target_logits, _ = target(seq.unsqueeze(0))   # (1, len(seq), vocab_size)
 
-        start = len(model_input) - 1
-        target_probs = torch.stack([next_probs(target_logits[0, start + i], temperature)
+        first_row = len(context) - 1
+        target_probs = torch.stack([next_probs(target_logits[0, first_row + i], temperature)
                                     for i in range(len(draft_ids) + 1)])
 
         tokens, n_accepted = verify_tokens(target_probs, draft_ids, draft_probs, gen)
 
         accepted += n_accepted
         drafted += len(draft_ids)
-        iterations += 1
+        rounds += 1
         examined += n_accepted if n_accepted == len(draft_ids) else n_accepted + 1
         # check if rounds == target_passes
-        num_tokens_produced += len(tokens)
+        n_produced += len(tokens)
         output.extend(tokens)
 
-        model_input = torch.cat([model_input, torch.tensor(tokens)])
+        context = torch.cat([context, torch.tensor(tokens)])
 
-    return (output[:n],
+    return (output[:n_new],
         {
-            "target_passes": iterations,
-            "rounds": iterations,
+            "target_passes": rounds,
+            "rounds": rounds,
             "drafted": drafted,
             "examined": examined,
             "accepted": accepted
@@ -141,24 +141,24 @@ def total_variation(p, q):
 
 @torch.no_grad()
 def first_token_histogram(target, draft, prefix, n_samples, gen, accept_all=False):
-    vocab = target.vocab
-    counts = torch.zeros(vocab)
-    p0 = exact_next_probs(target, prefix)                       # target row for draft slot 0
-    bonus_rows = {}                                             # target row after prefix + d, per draft token d
+    vocab_size = target.vocab_size
+    counts = torch.zeros(vocab_size)
+    first_row = exact_next_probs(target, prefix)                # target row for draft slot 0
+    bonus_rows = {}                                             # target row after prefix + draft_id, per draft token
 
     for _ in range(n_samples):
         draft_ids, draft_probs = draft_tokens(draft, prefix, 1, 1.0, gen)
-        d = int(draft_ids[0])
+        draft_id = int(draft_ids[0])
         if accept_all:
-            first = d
+            first_token = draft_id
         else:
-            if d not in bonus_rows:
+            if draft_id not in bonus_rows:
                 seq = torch.cat([prefix, draft_ids])
-                bonus_rows[d] = exact_next_probs(target, seq)
-            target_probs = torch.stack([p0, bonus_rows[d]])     # (gamma + 1, vocab)
+                bonus_rows[draft_id] = exact_next_probs(target, seq)
+            target_probs = torch.stack([first_row, bonus_rows[draft_id]])  # (gamma + 1, vocab_size)
             tokens, _ = verify_tokens(target_probs, draft_ids, draft_probs, gen)
-            first = int(tokens[0])
-        counts[first] += 1
+            first_token = int(tokens[0])
+        counts[first_token] += 1
 
     return counts / n_samples
 
@@ -175,13 +175,13 @@ def hardest_prefix(target, draft, data, length=20, stride=50):
     return data[best_start:best_start + length]
 
 def check_distribution(target, draft, prefix, n_samples=2000, gen=None):
-    # TODO: {'tv_speculative', 'tv_accept_all', 'tv_draft'}
+    # Returns {'tv_speculative', 'tv_accept_all', 'tv_draft'}.
     p_target = exact_next_probs(target, prefix)
-    spec = first_token_histogram(target, draft, prefix, n_samples, gen, accept_all=False)
-    naive = first_token_histogram(target, draft, prefix, n_samples, gen, accept_all=True)
+    spec_freqs = first_token_histogram(target, draft, prefix, n_samples, gen, accept_all=False)
+    accept_all_freqs = first_token_histogram(target, draft, prefix, n_samples, gen, accept_all=True)
     return {
-        "tv_speculative": total_variation(spec, p_target),
-        "tv_accept_all": total_variation(naive, p_target),
+        "tv_speculative": total_variation(spec_freqs, p_target),
+        "tv_accept_all": total_variation(accept_all_freqs, p_target),
         "tv_draft": total_variation(exact_next_probs(draft, prefix), p_target),
     }
 
@@ -195,25 +195,25 @@ def expected_tokens_per_pass(alpha, gamma):
     else:
         return
 
-def acceptance_by_gamma(target, draft, prompt, n, gammas, gen_seed=0):
-    # TODO: gamma -> {'alpha', 'measured', 'formula'}
+def acceptance_by_gamma(target, draft, prompt, n_new, gammas, gen_seed=0):
+    # Returns gamma -> {'alpha', 'measured', 'formula'}.
 
 
-    res = {}
-    temp = 1.0
+    table = {}
+    temperature = 1.0
     for gamma in gammas:
         gen = torch.Generator().manual_seed(gen_seed)
-        draft_fn = model_draft_fn(draft, temp, gen)
-        tokens, stats = speculative_generate(target, draft_fn, prompt, n, gamma, temp, gen)
+        draft_fn = model_draft_fn(draft, temperature, gen)
+        tokens, stats = speculative_generate(target, draft_fn, prompt, n_new, gamma, temperature, gen)
 
         alpha = acceptance_rate(stats)
         measured = tokens_per_pass(tokens, stats)
         formula = expected_tokens_per_pass(alpha, gamma)
 
-        res[gamma] = {
+        table[gamma] = {
             "alpha": alpha,
             "measured": measured,
             "formula": formula
         }
 
-    return res
+    return table

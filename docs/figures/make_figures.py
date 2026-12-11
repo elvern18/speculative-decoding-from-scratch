@@ -225,7 +225,7 @@ class DemoRecorder:
     def medusa_generate(self, target, heads, prompt, n, temperature=1.0, gen=None):
         real = self.real["medusa_generate"]
         return self.run("medusa", lambda: real(target, heads, prompt, n, temperature, gen),
-                        drafter="medusa", gamma=heads.k, prompt=[int(x) for x in prompt])
+                        drafter="medusa", gamma=heads.n_heads, prompt=[int(x) for x in prompt])
 
     def medusa_draft(self, heads, hidden_row, temperature=1.0, gen=None):
         ids, probs = self.real["medusa_draft"](heads, hidden_row, temperature, gen)
@@ -516,7 +516,7 @@ def ngram_round(fig, log, tok):
 def fig_ngram(log, png):
     """Figure 5: the n-gram table after "fy ", and the n-gram run's first round."""
     tok, data = log["models"][0], log["models"][1]
-    table = specdec.NgramModel(4, tok.vocab)
+    table = specdec.NgramModel(4, tok.vocab_size)
     table.fit(data)
     fig = plt.figure(figsize=(7.6, 2.85))
     ngram_counts(fig, tok, table)

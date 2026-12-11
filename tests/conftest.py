@@ -19,10 +19,10 @@ def trained():
 
     target_module.train_lm = keep_losses
     try:
-        tok, data, target, draft = specdec.make_models(seed=0)
+        tokenizer, data, target, draft = specdec.make_models(seed=0)
     finally:
         target_module.train_lm = real_train_lm
-    return {"tok": tok, "data": data, "target": target, "draft": draft,
+    return {"tokenizer": tokenizer, "data": data, "target": target, "draft": draft,
             "prompt": data[:20], "losses": losses}
 
 
@@ -35,7 +35,7 @@ def hard_prefix(trained):
 @pytest.fixture(scope="session")
 def ngram_table(trained):
     """The demo's drafter: a 4-gram table fitted on the whole corpus."""
-    table = specdec.NgramModel(4, trained["tok"].vocab)
+    table = specdec.NgramModel(4, trained["tokenizer"].vocab_size)
     table.fit(trained["data"])
     return table
 

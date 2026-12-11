@@ -27,7 +27,55 @@ FILE_OF_STEP = {
 # where a rename applies: "*" everywhere, a function or class name for all of it,
 # "Class.method" for one method. A plain name renames variables, parameters and
 # defs; a name that starts with "." renames an attribute.
-RENAMES = {}
+RENAMES = {
+    "*": {".vocab": ".vocab_size", ".d": ".d_model", "._vocab": "._chars", ".tok": ".tok_emb",
+          ".pos": ".pos_emb", ".head": ".lm_head", ".ln": ".ln_final"},
+    # target.py
+    "make_corpus": {"n": "n_words", "w": "word_id"},
+    "CharTokenizer": {"vocab": "vocab_size"},
+    "CharTokenizer.encode": {"s": "text"},
+    "Block.__init__": {"d": "d_model"},
+    "Block.forward": {"kv": "kv_cache", "d": "d_model", "h": "x_norm", "seq_past": "past_len",
+                      "seq_total": "total_len", "q_pos": "query_pos", "k_pos": "key_pos",
+                      "attn": "weights", "out": "attn_out"},
+    "TinyGPT.__init__": {"vocab": "vocab_size", "d": "d_model"},
+    "TinyGPT.forward": {"idx": "token_ids", "tok": "tok_emb"},
+    "get_batch": {"batch": "batch_size", "random_ints": "starts"},
+    "train_lm": {"batch": "batch_size", "opt": "optimizer"},
+    "make_models": {"tok": "tokenizer", "vocab": "vocab_size"},
+    "next_probs": {"p": "one_hot"},
+    "generate": {"n": "n_new"},
+    # draft_target.py
+    "draft_tokens": {"i": "_"},
+    "model_draft_fn": {"f": "draft_fn"},
+    "verify_tokens": {"x": "token", "target_prob": "p_row", "draft_prob": "q_row", "last_token": "bonus"},
+    "speculative_generate": {"n": "n_new", "model_input": "context", "new_seq": "seq", "start": "first_row",
+                             "iterations": "rounds", "num_tokens_produced": "n_produced"},
+    "first_token_histogram": {"vocab": "vocab_size", "p0": "first_row", "d": "draft_id",
+                              "first": "first_token"},
+    "check_distribution": {"spec": "spec_freqs", "naive": "accept_all_freqs"},
+    "acceptance_by_gamma": {"n": "n_new", "res": "table", "temp": "temperature"},
+    # ngram.py
+    "NgramModel": {"vocab": "vocab_size", "k": "add_k", ".k": ".add_k"},
+    "NgramModel.fit": {"key": "context"},
+    "NgramModel.draft": {"ids": "seq", "p": "dist", "probs": "draft_probs", "new_ids": "draft_ids"},
+    "NgramModel.draft_fn": {"f": "draft_fn"},
+    "ngram_speculation": {"n": "n_new", "temp": "temperature"},
+    "prompt_lookup_model": {"vocab": "vocab_size"},
+    "compare_drafters": {"n": "n_new", "draft_tokens": "model_tokens", "draft_stats": "model_stats",
+                         "draft_tokens_per_pass": "model_tokens_per_pass"},
+    # medusa.py
+    "MedusaHeads": {"d": "d_model", "vocab": "vocab_size", "k": "n_heads", ".k": ".n_heads"},
+    "get_medusa_batch": {"batch": "batch_size", "k": "n_heads", "ys": "labels", "s": "start"},
+    "train_medusa": {"batch": "batch_size", "k": "H", "ys": "labels"},
+    "medusa_draft": {"p": "dist", "ids": "draft_ids", "probs": "draft_probs"},
+    "medusa_generate": {"n": "n_new", "out": "output", "ids": "context", "x_next": "next_token",
+                        "hid": "hiddens", "k": "n_guesses", "a": "n_accepted", "pos": "next_pos",
+                        "new": "new_tokens", "t": "token"},
+    "simulated_speedup": {"tokens_per_pass": "tokens_per_target_pass"},
+    "speedup_table": {"cost": "cost_per_guess"},
+    "run_all_methods": {"n": "n_new", "g": "gen", ".k": ".n_heads"},
+}
 
 
 class Renamer(ast.NodeTransformer):

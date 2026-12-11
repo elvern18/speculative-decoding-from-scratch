@@ -13,26 +13,26 @@ from .target import sample_from
 
 # Step 10 - NgramModel
 class NgramModel:
-    def __init__(self, n, vocab, k=0.1):
-        self.n, self.vocab, self.k = n, vocab, k
+    def __init__(self, n, vocab_size, add_k=0.1):
+        self.n, self.vocab_size, self.add_k = n, vocab_size, add_k
         self.counts = {}
 
     def fit(self, ids):
-        # TODO: count next tokens per (n-1)-token context
+        # Counts the next token after each (n-1)-token context.
 
         if isinstance(ids, torch.Tensor):
             ids = ids.tolist()
 
         for i in range(len(ids) - (self.n - 1)):
-            key = tuple(ids[i: i + self.n - 1])
+            context = tuple(ids[i: i + self.n - 1])
             next_token = ids[i + self.n - 1]
-            if key not in self.counts:
-                self.counts[key] = torch.zeros(
-                    self.vocab,
+            if context not in self.counts:
+                self.counts[context] = torch.zeros(
+                    self.vocab_size,
                     dtype=torch.float32,
                 )
 
-            self.counts[key][next_token] += 1
+            self.counts[context][next_token] += 1
 
     def probs(self, context):
         if isinstance(context, torch.Tensor):
@@ -43,8 +43,8 @@ class NgramModel:
         # Too-short context -> uniform distribution
         if len(context) < context_size:
             return torch.full(
-                (self.vocab,),
-                1.0 / self.vocab,
+                (self.vocab_size,),
+                1.0 / self.vocab_size,
                 dtype=torch.float32,
             )
 
@@ -53,51 +53,51 @@ class NgramModel:
 
         counts = self.counts.get(
             context,
-            torch.zeros(self.vocab, dtype=torch.float32),
+            torch.zeros(self.vocab_size, dtype=torch.float32),
         )
 
         total = counts.sum()
 
-        return (counts + self.k) / (
-            total + self.k * self.vocab
+        return (counts + self.add_k) / (
+            total + self.add_k * self.vocab_size
         )
 
 
     def draft(self, prefix, gamma, gen=None, greedy=False):
         if isinstance(prefix, torch.Tensor):
-            ids = prefix.clone()
+            seq = prefix.clone()
         else:
-            ids = torch.tensor(prefix, dtype=torch.long)
+            seq = torch.tensor(prefix, dtype=torch.long)
 
-        probs = []
+        draft_probs = []
 
         for _ in range(gamma):
-            p = self.probs(ids)
+            dist = self.probs(seq)
 
             if greedy:
-                next_token = torch.argmax(p)
+                next_token = torch.argmax(dist)
             else:
-                next_token = sample_from(p, gen)
+                next_token = sample_from(dist, gen)
 
             next_token = torch.as_tensor(next_token, dtype=torch.long)
 
-            ids = torch.cat([
-                ids,
+            seq = torch.cat([
+                seq,
                 next_token.reshape(1),
             ])
 
-            probs.append(p)
+            draft_probs.append(dist)
 
         # Return only the newly generated tokens,
         # plus their probability distributions.
-        new_ids = ids[-gamma:]
+        draft_ids = seq[-gamma:]
 
-        probs = torch.stack(probs)
+        draft_probs = torch.stack(draft_probs)
 
-        return new_ids, probs
+        return draft_ids, draft_probs
 
     def draft_fn(self, gen=None, greedy=False):
-        def f(prefix, gamma):
+        def draft_fn(prefix, gamma):
             return self.draft(
                 prefix,
                 gamma,
@@ -105,36 +105,36 @@ class NgramModel:
                 greedy=greedy,
             )
 
-        return f
+        return draft_fn
 
 
 # Step 11 - ngram_speculation
-def ngram_speculation(target, ngram, prompt, n, gamma=4, gen=None):
-    temp = 1.0
+def ngram_speculation(target, ngram, prompt, n_new, gamma=4, gen=None):
+    temperature = 1.0
     draft_fn = ngram.draft_fn(gen)
-    return speculative_generate(target, draft_fn, prompt, n, gamma, temp, gen)
+    return speculative_generate(target, draft_fn, prompt, n_new, gamma, temperature, gen)
 
-def prompt_lookup_model(prompt, n, vocab):
-    ngram = NgramModel(n, vocab)
+def prompt_lookup_model(prompt, n, vocab_size):
+    ngram = NgramModel(n, vocab_size)
     ngram.fit(prompt)
     return ngram
 
-def compare_drafters(target, draft, ngram, prompt, n, gamma=4, seed=0):
-    # TODO: {'model': tokens_per_pass, 'ngram': tokens_per_pass}
+def compare_drafters(target, draft, ngram, prompt, n_new, gamma=4, seed=0):
+    # Returns {'model': tokens_per_pass, 'ngram': tokens_per_pass}.
 
     gen = torch.Generator().manual_seed(seed)
-    ngram_tokens, ngram_stats = ngram_speculation(target, ngram, prompt, n, gamma, gen)
+    ngram_tokens, ngram_stats = ngram_speculation(target, ngram, prompt, n_new, gamma, gen)
 
     temperature = 1.0
     gen = torch.Generator().manual_seed(seed)
     draft_fn = model_draft_fn(draft, temperature, gen = gen)
-    draft_tokens, draft_stats = speculative_generate(target, draft_fn, prompt, n, gamma, temperature, gen)
+    model_tokens, model_stats = speculative_generate(target, draft_fn, prompt, n_new, gamma, temperature, gen)
 
 
-    draft_tokens_per_pass = tokens_per_pass(draft_tokens, draft_stats)
+    model_tokens_per_pass = tokens_per_pass(model_tokens, model_stats)
     ngram_tokens_per_pass = tokens_per_pass(ngram_tokens, ngram_stats)
 
     return {
-        "model": draft_tokens_per_pass,
+        "model": model_tokens_per_pass,
         "ngram": ngram_tokens_per_pass
     }

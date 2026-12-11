@@ -1,4 +1,4 @@
-"""Checks behind the claims the README makes.
+"""Checks behind what the README says, and behind the demo numbers it quotes.
 
 Each test says which break it would catch.
 """
@@ -49,8 +49,8 @@ def first_tokens(p, q, trials, draft_id=None, seed=0):
     gen = torch.Generator().manual_seed(seed)
     counts = torch.zeros(len(p))
     for _ in range(trials):
-        x = draft_id if draft_id is not None else int(torch.multinomial(q, 1, generator=gen))
-        tokens, _ = verify_tokens(torch.stack([p, p]), torch.tensor([x]), q.unsqueeze(0), gen)
+        token = draft_id if draft_id is not None else int(torch.multinomial(q, 1, generator=gen))
+        tokens, _ = verify_tokens(torch.stack([p, p]), torch.tensor([token]), q.unsqueeze(0), gen)
         counts[int(tokens[0])] += 1
     return counts / trials
 
@@ -62,9 +62,9 @@ def test_the_corpus_is_written_in_the_40_word_language():
     text = make_corpus(400, seed=0)
     assert len(WORDS) == 40 and set(text.replace(".", "").split()) <= set(WORDS)
     assert len(text) == 19_640
-    tok = CharTokenizer(text)
-    assert tok.vocab == 26 and "q" not in text and "w" not in text
-    assert tok.decode(tok.encode("kappa kernel verify")) == "kappa kernel verify"
+    tokenizer = CharTokenizer(text)
+    assert tokenizer.vocab_size == 26 and "q" not in text and "w" not in text
+    assert tokenizer.decode(tokenizer.encode("kappa kernel verify")) == "kappa kernel verify"
 
 
 def test_the_target_has_four_times_the_draft_s_parameters():
@@ -145,8 +145,8 @@ def test_at_temperature_zero_speculation_gives_the_target_s_own_greedy_output(tr
 
 
 def test_the_demo_run_round_by_round(trained, monkeypatch):
-    # the README's walk-through: 83 rounds for 150 tokens; round 3 keeps all four guesses and
-    # adds a bonus, round 6 keeps three and replaces the fourth
+    # 83 rounds for 150 tokens, 45 of them ending at the first guess (both in the README);
+    # round 3 keeps all four guesses and adds a bonus, round 6 keeps three and replaces the fourth
     rounds, real = [], draft_target.verify_tokens
 
     def record(target_probs, draft_ids, draft_probs, gen=None):
@@ -158,7 +158,7 @@ def test_the_demo_run_round_by_round(trained, monkeypatch):
     gen = torch.Generator().manual_seed(0)
     _, stats = speculative_generate(trained["target"], model_draft_fn(trained["draft"], gen=gen),
                                     trained["prompt"], 150, gamma=4, gen=gen)
-    text = trained["tok"].decode
+    text = trained["tokenizer"].decode
     assert stats["target_passes"] == len(rounds) == 83
     assert [(text(d), text(t)) for d, t in (rounds[0], rounds[2], rounds[5])] == [
         ("tens", "r"), (" cac", " cach"), (" ach", " acc")]
@@ -166,19 +166,24 @@ def test_the_demo_run_round_by_round(trained, monkeypatch):
 
 
 def test_drafting_eight_keeps_barely_more_than_drafting_four(trained):
-    # the demo's gamma 4 and gamma 8 runs: twice the guesses, one more kept
+    # the demo's gamma 4 and gamma 8 runs: twice the guesses, one more kept, one target pass saved
     kept = {}
     for gamma in (4, 8):
         gen = torch.Generator().manual_seed(0)
         _, stats = speculative_generate(trained["target"], model_draft_fn(trained["draft"], gen=gen),
                                         trained["prompt"], 150, gamma=gamma, gen=gen)
-        kept[gamma] = (stats["drafted"], stats["accepted"])
-    assert kept == {4: (332, 67), 8: (656, 68)}
+        kept[gamma] = (stats["drafted"], stats["accepted"], stats["target_passes"])
+    assert kept == {4: (332, 67, 83), 8: (656, 68, 82)}
 
 
 def test_the_distribution_check_tells_the_exact_rule_from_accepting_everything(trained, hard_prefix):
-    # a fresh seed, so the demo's numbers are not a one-seed accident
-    assert trained["tok"].decode(hard_prefix.tolist()) == " omega prefill rho p"
+    # a fresh seed, so the demo's numbers are not a one-seed accident; the README quotes the
+    # prefix and each model's favourite next letter: "s" (psi) for the target, "h" (phi) for the draft
+    tokenizer = trained["tokenizer"]
+    assert tokenizer.decode(hard_prefix.tolist()) == " omega prefill rho p"
+    for model, letter, prob in ((trained["target"], "s", 0.98), (trained["draft"], "h", 0.69)):
+        probs = exact_next_probs(model, hard_prefix)
+        assert (tokenizer.itos[int(probs.argmax())], round(float(probs.max()), 2)) == (letter, prob)
     result = check_distribution(trained["target"], trained["draft"], hard_prefix, n_samples=400,
                                 gen=torch.Generator().manual_seed(1))
     assert round(result["tv_draft"], 3) == 0.905
@@ -196,7 +201,7 @@ def test_the_expected_tokens_per_pass_formula():
 
 def test_the_ngram_table_counts_what_follows_each_context():
     # breaks if the context window is off by one or the add-k smoothing changes
-    table = NgramModel(3, vocab=5, k=0.1)
+    table = NgramModel(3, vocab_size=5, add_k=0.1)
     table.fit([0, 1, 2, 0, 1, 3])
     assert table.counts[(0, 1)].tolist() == [0, 0, 1, 1, 0]
     assert torch.allclose(table.probs([4, 0, 1]), torch.tensor([0.1, 0.1, 1.1, 1.1, 0.1]) / 2.5)
@@ -206,26 +211,27 @@ def test_the_ngram_table_counts_what_follows_each_context():
 
 def test_the_demo_s_ngram_table_and_its_first_round(trained, ngram_table, monkeypatch):
     # after "fy " the corpus has d 31 times and r 22 times; the run's first round keeps
-    # all four guesses, "rho ", and the target adds an "l"
-    tok = trained["tok"]
+    # all four guesses, "rho ", and the target adds an "l"; 94 target passes for 150 tokens
+    tokenizer = trained["tokenizer"]
     assert len(ngram_table.counts) == 405
-    after_fy = ngram_table.counts[tuple(tok.encode("fy "))]
-    assert (int(after_fy.sum()), int(after_fy[tok.stoi["d"]]), int(after_fy[tok.stoi["r"]])) == (59, 31, 22)
+    after_fy = ngram_table.counts[tuple(tokenizer.encode("fy "))]
+    assert (int(after_fy.sum()), int(after_fy[tokenizer.stoi["d"]]), int(after_fy[tokenizer.stoi["r"]])) == (59, 31, 22)
     rounds, real = [], draft_target.verify_tokens
 
     def record(target_probs, draft_ids, draft_probs, gen=None):
         tokens, kept = real(target_probs, draft_ids, draft_probs, gen)
-        rounds.append((tok.decode([int(x) for x in draft_ids]), tok.decode([int(t) for t in tokens])))
+        rounds.append((tokenizer.decode([int(x) for x in draft_ids]), tokenizer.decode([int(t) for t in tokens])))
         return tokens, kept
 
     monkeypatch.setattr(draft_target, "verify_tokens", record)
-    ngram_speculation(trained["target"], ngram_table, trained["prompt"], 150, gamma=4,
-                      gen=torch.Generator().manual_seed(0))
+    _, stats = ngram_speculation(trained["target"], ngram_table, trained["prompt"], 150, gamma=4,
+                                 gen=torch.Generator().manual_seed(0))
     assert rounds[0] == ("rho ", "rho l")
+    assert stats["target_passes"] == 94
 
 
 def test_prompt_lookup_fits_the_table_on_the_prompt_alone():
-    table = prompt_lookup_model(torch.tensor([5, 6, 7, 5, 6, 8]), 3, vocab=10)
+    table = prompt_lookup_model(torch.tensor([5, 6, 7, 5, 6, 8]), 3, vocab_size=10)
     assert sorted(table.counts) == [(5, 6), (6, 7), (7, 5)]
     assert table.counts[(5, 6)].tolist() == [0, 0, 0, 0, 0, 0, 0, 1, 1, 0]
 
@@ -234,57 +240,58 @@ def test_ngram_guesses_pass_through_the_same_exact_rule(trained, ngram_hard_pref
     # where the table and the target disagree most (TV 0.77), the first token still follows
     # the target; breaks if the drafts hand the rule a distribution they weren't drawn from
     target, prefix = trained["target"], ngram_hard_prefix
-    p0 = exact_next_probs(target, prefix)
-    assert total_variation(ngram_table.probs(prefix), p0) > 0.7
+    first_row = exact_next_probs(target, prefix)
+    assert total_variation(ngram_table.probs(prefix), first_row) > 0.7
     gen, bonus_rows = torch.Generator().manual_seed(0), {}
-    counts = torch.zeros(trained["tok"].vocab)
+    counts = torch.zeros(trained["tokenizer"].vocab_size)
     for _ in range(600):
-        ids, probs = ngram_table.draft(prefix, 1, gen=gen)
-        d = int(ids[0])
-        if d not in bonus_rows:
-            bonus_rows[d] = exact_next_probs(target, torch.cat([prefix, ids]))
-        tokens, _ = verify_tokens(torch.stack([p0, bonus_rows[d]]), ids, probs, gen)
+        draft_ids, draft_probs = ngram_table.draft(prefix, 1, gen=gen)
+        draft_id = int(draft_ids[0])
+        if draft_id not in bonus_rows:
+            bonus_rows[draft_id] = exact_next_probs(target, torch.cat([prefix, draft_ids]))
+        tokens, _ = verify_tokens(torch.stack([first_row, bonus_rows[draft_id]]), draft_ids, draft_probs, gen)
         counts[int(tokens[0])] += 1
-    assert total_variation(counts / 600, p0) < 0.08
+    assert total_variation(counts / 600, first_row) < 0.08
 
 
 # --- Medusa heads ------------------------------------------------------------
 
 def test_medusa_head_j_is_trained_on_the_token_two_plus_j_ahead():
     # the target's own head predicts one ahead; breaks if a head's labels shift
-    x, ys = get_medusa_batch(torch.arange(200), 4, 8, 3, torch.Generator().manual_seed(0))
-    assert [torch.equal(ys[j], x + 2 + j) for j in range(3)] == [True, True, True]
+    x, labels = get_medusa_batch(torch.arange(200), 4, 8, 3, torch.Generator().manual_seed(0))
+    assert [torch.equal(labels[j], x + 2 + j) for j in range(3)] == [True, True, True]
 
 
 def test_the_demo_s_medusa_run_round_two(trained, monkeypatch):
     # trained as the demo trains them; in round 2 the heads guess "o", " ", "l",
     # all three are kept, and the pass adds "a" for round 3
-    tok = trained["tok"]
+    tokenizer = trained["tokenizer"]
     torch.manual_seed(0)
-    heads = MedusaHeads(64, tok.vocab, 3)
+    heads = MedusaHeads(64, tokenizer.vocab_size, 3)
     losses = train_medusa(trained["target"], heads, trained["data"], 150)
     assert [round(losses[0], 2), round(losses[-1], 2)] == [3.30, 1.45]
     guesses, real = [], medusa.medusa_draft
 
     def record(heads, hidden_row, temperature=1.0, gen=None):
-        ids, probs = real(heads, hidden_row, temperature, gen)
-        guesses.append(tok.decode([int(x) for x in ids]))
-        return ids, probs
+        draft_ids, draft_probs = real(heads, hidden_row, temperature, gen)
+        guesses.append(tokenizer.decode([int(x) for x in draft_ids]))
+        return draft_ids, draft_probs
 
     monkeypatch.setattr(medusa, "medusa_draft", record)
-    out, stats = medusa_generate(trained["target"], heads, trained["prompt"], 150, gen=torch.Generator().manual_seed(0))
-    assert guesses[1] == "o l" and tok.decode(out[:5]) == "rho l" and tok.decode(out[5:7]) == "am"
+    output, stats = medusa_generate(trained["target"], heads, trained["prompt"], 150,
+                                    gen=torch.Generator().manual_seed(0))
+    assert guesses[1] == "o l" and tokenizer.decode(output[:5]) == "rho l" and tokenizer.decode(output[5:7]) == "am"
     assert stats["target_passes"] == 89
 
 
 def test_at_temperature_zero_medusa_gives_the_target_s_own_greedy_output(trained):
     # breaks if the token carried into the next round is dropped or repeated
     torch.manual_seed(0)
-    heads = MedusaHeads(64, trained["tok"].vocab, 3)
+    heads = MedusaHeads(64, trained["tokenizer"].vocab_size, 3)
     plain, _ = generate(trained["target"], trained["prompt"], 100, temperature=0.0)
-    out, stats = medusa_generate(trained["target"], heads, trained["prompt"], 100, temperature=0.0,
-                                 gen=torch.Generator().manual_seed(0))
-    assert out == plain
+    output, stats = medusa_generate(trained["target"], heads, trained["prompt"], 100, temperature=0.0,
+                                    gen=torch.Generator().manual_seed(0))
+    assert output == plain
     assert stats["target_passes"] == stats["rounds"] + 1
 
 
@@ -302,7 +309,8 @@ def test_the_speedup_divides_tokens_per_pass_by_the_cost_of_drafting():
 
 
 def test_the_demo_never_calls_prompt_lookup_or_compare_drafters():
-    # the README's code map says so; breaks if anything starts calling them
+    # the README's n-gram result uses a table fitted on the training text, not prompt lookup;
+    # breaks if anything starts calling them
     files = [p for p in (ROOT / "specdec").glob("*.py") if p.stem != "__init__"] + [ROOT / "demo.py"]
     text = "\n".join(p.read_text() for p in files)
     for name in ("prompt_lookup_model", "compare_drafters"):
